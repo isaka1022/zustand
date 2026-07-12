@@ -646,6 +646,85 @@ describe('when it receives a message of type...', () => {
   })
 })
 
+describe('when a `serialize.reviver` is provided...', () => {
+  // A minimal serialization convention (mirrors how `remotedev-serialize`
+  // tags special types). The replacer would be applied by the extension on
+  // outgoing state; the reviver reconstructs the value when the time-travel
+  // message comes back in.
+  type MapState = { items: Map<string, number> }
+  type SerializedMap = { __map__: [unknown, unknown][] }
+  const isSerializedMap = (value: unknown): value is SerializedMap =>
+    typeof value === 'object' &&
+    value !== null &&
+    '__map__' in value &&
+    Array.isArray((value as SerializedMap).__map__)
+  const replacer = (_key: string, value: unknown) =>
+    value instanceof Map ? { __map__: [...value.entries()] } : value
+  const reviver = (_key: string, value: unknown) =>
+    isSerializedMap(value) ? new Map(value.__map__) : value
+
+  it('JUMP_TO_ACTION revives a Map instead of leaving a plain object', async () => {
+    const initialState: MapState = { items: new Map([['a', 1]]) }
+    const api = createStore(
+      devtools<MapState>(() => initialState, {
+        enabled: true,
+        serialize: { reviver },
+      }),
+    )
+    const nextState = { items: new Map<string, number>([['b', 2]]) }
+
+    const [connectionSubscriber] = getNamedConnectionSubscribers(undefined)
+    connectionSubscriber({
+      type: 'DISPATCH',
+      payload: { type: 'JUMP_TO_ACTION' },
+      state: JSON.stringify(nextState, replacer),
+    })
+
+    const items = api.getState().items
+    expect(items).toBeInstanceOf(Map)
+    expect(items.get('b')).toBe(2)
+  })
+
+  it('ROLLBACK revives a Map instead of leaving a plain object', async () => {
+    const initialState: MapState = { items: new Map([['a', 1]]) }
+    const api = createStore(
+      devtools<MapState>(() => initialState, {
+        enabled: true,
+        serialize: { reviver },
+      }),
+    )
+    const nextState = { items: new Map<string, number>([['b', 2]]) }
+
+    const [connectionSubscriber] = getNamedConnectionSubscribers(undefined)
+    connectionSubscriber({
+      type: 'DISPATCH',
+      payload: { type: 'ROLLBACK' },
+      state: JSON.stringify(nextState, replacer),
+    })
+
+    const items = api.getState().items
+    expect(items).toBeInstanceOf(Map)
+    expect(items.get('b')).toBe(2)
+  })
+
+  it('without a reviver the Map is downgraded to a plain object (default behavior)', async () => {
+    const initialState: MapState = { items: new Map([['a', 1]]) }
+    const api = createStore(
+      devtools<MapState>(() => initialState, { enabled: true }),
+    )
+    const nextState = { items: new Map<string, number>([['b', 2]]) }
+
+    const [connectionSubscriber] = getNamedConnectionSubscribers(undefined)
+    connectionSubscriber({
+      type: 'DISPATCH',
+      payload: { type: 'JUMP_TO_ACTION' },
+      state: JSON.stringify(nextState, replacer),
+    })
+
+    expect(api.getState().items).not.toBeInstanceOf(Map)
+  })
+})
+
 describe('with redux middleware', () => {
   let api: StoreApi<{
     count: number

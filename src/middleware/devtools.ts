@@ -190,6 +190,16 @@ const devtoolsImpl: DevtoolsImpl =
   (set, get, api) => {
     const { enabled, anonymousActionType, store, ...options } = devtoolsOptions
 
+    // The `serialize.replacer` is applied to outgoing state by the extension
+    // (it receives `options`). Incoming time-travel messages arrive as JSON
+    // strings, so we must apply the matching `serialize.reviver` when parsing
+    // them, otherwise custom types (Map, Set, Immutable.js, class instances)
+    // are silently downgraded to plain objects.
+    const reviver =
+      options.serialize && typeof options.serialize === 'object'
+        ? options.serialize.reviver
+        : undefined
+
     type S = ReturnType<typeof fn> & {
       [store: string]: ReturnType<typeof fn>
     }
@@ -352,6 +362,7 @@ const devtoolsImpl: DevtoolsImpl =
                 api.dispatch(action)
               }
             },
+            reviver,
           )
 
         case 'DISPATCH':
@@ -371,30 +382,38 @@ const devtoolsImpl: DevtoolsImpl =
               return connection?.init(getTrackedConnectionState(options.name))
 
             case 'ROLLBACK':
-              return parseJsonThen<S>(message.state, (state) => {
-                if (store === undefined) {
-                  setStateFromDevtools(state)
-                  connection?.init(api.getState())
-                  return
-                }
-                setStateFromDevtools(state[store] as S)
-                connection?.init(getTrackedConnectionState(options.name))
-              })
+              return parseJsonThen<S>(
+                message.state,
+                (state) => {
+                  if (store === undefined) {
+                    setStateFromDevtools(state)
+                    connection?.init(api.getState())
+                    return
+                  }
+                  setStateFromDevtools(state[store] as S)
+                  connection?.init(getTrackedConnectionState(options.name))
+                },
+                reviver,
+              )
 
             case 'JUMP_TO_STATE':
             case 'JUMP_TO_ACTION':
-              return parseJsonThen<S>(message.state, (state) => {
-                if (store === undefined) {
-                  setStateFromDevtools(state)
-                  return
-                }
-                if (
-                  JSON.stringify(api.getState()) !==
-                  JSON.stringify(state[store])
-                ) {
-                  setStateFromDevtools(state[store] as S)
-                }
-              })
+              return parseJsonThen<S>(
+                message.state,
+                (state) => {
+                  if (store === undefined) {
+                    setStateFromDevtools(state)
+                    return
+                  }
+                  if (
+                    JSON.stringify(api.getState()) !==
+                    JSON.stringify(state[store])
+                  ) {
+                    setStateFromDevtools(state[store] as S)
+                  }
+                },
+                reviver,
+              )
 
             case 'IMPORT_STATE': {
               const { nextLiftedState } = message.payload
@@ -424,10 +443,14 @@ const devtoolsImpl: DevtoolsImpl =
   }
 export const devtools = devtoolsImpl as unknown as Devtools
 
-const parseJsonThen = <T>(stringified: string, fn: (parsed: T) => void) => {
+const parseJsonThen = <T>(
+  stringified: string,
+  fn: (parsed: T) => void,
+  reviver?: (key: string, value: unknown) => unknown,
+) => {
   let parsed: T | undefined
   try {
-    parsed = JSON.parse(stringified)
+    parsed = JSON.parse(stringified, reviver)
   } catch (e) {
     console.error(
       '[zustand devtools middleware] Could not parse the received json',
